@@ -8,7 +8,7 @@ pub trait Mapper<I, O>: Send + Sync {
 }
 
 /// Dataset mapping each element in an inner dataset to another element type lazily.
-#[derive(new)]
+#[derive(new, Debug)]
 pub struct MapperDataset<D, M, I> {
     dataset: D,
     mapper: M,

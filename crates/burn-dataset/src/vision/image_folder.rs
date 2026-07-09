@@ -138,6 +138,7 @@ impl ImageDatasetItemRaw {
     }
 }
 
+#[derive(Debug)]
 struct PathToImageDatasetItem {
     classes: HashMap<String, usize>,
 }
@@ -354,6 +355,108 @@ fn parse_coco_images<P: AsRef<Path>>(
     Ok(images)
 }
 
+fn parse_yolo_classes<P: AsRef<Path>>(
+    classes_path: &P,
+) -> Result<HashMap<String, usize>, ImageLoaderError> {
+    let mut classes = HashMap::new();
+
+    let data = fs::read_to_string(classes_path).unwrap();
+    let lines: Vec<&str> = data.lines().collect();
+
+    for (id, name) in lines.iter().enumerate() {
+        classes.insert(name.to_string(), id);
+    }
+
+    if classes.is_empty() {
+        return Err(ImageLoaderError::ParsingError(
+            "No classes found in annotations".to_string(),
+        ));
+    }
+
+    Ok(classes)
+}
+
+fn parse_yolo_images<P: AsRef<Path>>(
+    images_path: &P,
+    mut annotations: HashMap<String, AnnotationRaw>,
+) -> Result<Vec<ImageDatasetItemRaw>, ImageLoaderError> {
+    let mut images = Vec::new();
+
+    for image in fs::read_dir(images_path).unwrap() {
+        let image_path = image.unwrap().path();
+        let image_name = image_path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let annotation = annotations
+            .remove(&image_name)
+            .unwrap_or_else(|| AnnotationRaw::BoundingBoxes(Vec::new()));
+
+        images.push(ImageDatasetItemRaw {
+            annotation,
+            image_path,
+        });
+    }
+
+    if images.is_empty() {
+        return Err(ImageLoaderError::ParsingError(
+            "No images found in annotations".to_string(),
+        ));
+    }
+
+    Ok(images)
+}
+
+fn parse_yolo_bbox_annotations<P: AsRef<Path>>(
+    annotations_path: &P,
+) -> Result<HashMap<String, AnnotationRaw>, ImageLoaderError> {
+    let mut annotations = HashMap::new();
+
+    for entry in fs::read_dir(annotations_path).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let content = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+
+        for line in &lines {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() == 5 {
+                let class: u32 = parts[0].parse().unwrap();
+                let x_center: f32 = parts[1].parse().unwrap();
+                let y_center: f32 = parts[2].parse().unwrap();
+                let width: f32 = parts[3].parse().unwrap();
+                let height: f32 = parts[4].parse().unwrap();
+
+                let image_name = path.file_stem().unwrap().to_string_lossy().to_string();
+
+                let bbox = BoundingBox {
+                    coords: [x_center, y_center, width, height],
+                    label: class as usize,
+                };
+
+                annotations
+                    .entry(image_name)
+                    .and_modify(|entry| {
+                        if let AnnotationRaw::BoundingBoxes(bboxes) = entry {
+                            bboxes.push(bbox.clone());
+                        }
+                    })
+                    .or_insert_with(|| AnnotationRaw::BoundingBoxes(vec![bbox]));
+            }
+        }
+    }
+
+    if annotations.is_empty() {
+        return Err(ImageLoaderError::ParsingError(
+            "no annotations found".to_string(),
+        ));
+    }
+
+    Ok(annotations)
+}
+
 impl Mapper<ImageDatasetItemRaw, ImageDatasetItem> for PathToImageDatasetItem {
     /// Convert a raw image dataset item (path-like) to a 3D image array with a target label.
     fn map(&self, item: &ImageDatasetItemRaw) -> ImageDatasetItem {
@@ -455,6 +558,7 @@ type ImageDatasetMapper =
     MapperDataset<InMemDataset<ImageDatasetItemRaw>, PathToImageDatasetItem, ImageDatasetItemRaw>;
 
 /// A generic dataset to load images from disk.
+#[derive(Debug)]
 pub struct ImageFolderDataset {
     dataset: ImageDatasetMapper,
 }
@@ -643,6 +747,35 @@ impl ImageFolderDataset {
             .collect::<Result<Vec<_>, _>>()?;
 
         Self::with_items(items, classes)
+    }
+
+    /// Create a YOLO detection dataset based on the annotations TXT and image directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `annotations_path` - Path to the TXT file containing annotations in YOLO format (for
+    ///   example instances_train2017.txt).
+    ///
+    /// * `images_path` - Path containing the images matching the annotations (most often, image filename
+    ///   annotation filename are the same ).
+    /// 
+    /// * `classes_path` - Path containing the classes in yolo format.
+    ///
+    /// # Returns
+    /// A new dataset instance.
+    pub fn new_yolo_detection<A: AsRef<Path>, I: AsRef<Path>, C: AsRef<Path>>(
+        annotations_path: A,
+        images_path: I,
+        classes_path: C,
+    ) -> Result<Self, ImageLoaderError> {
+        let classes = parse_yolo_classes(&classes_path)?;
+        let annotations = parse_yolo_bbox_annotations(&annotations_path)?;
+        let items = parse_yolo_images(&images_path, annotations)?;
+        let dataset = InMemDataset::new(items);
+        let mapper = PathToImageDatasetItem { classes };
+        let dataset = MapperDataset::new(dataset, mapper);
+
+        Ok(Self { dataset })
     }
 
     /// Create a COCO detection dataset based on the annotations JSON and image directory.

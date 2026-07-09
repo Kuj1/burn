@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use crate::Dataset;
 
 /// Dataset where all items are stored in ram.
+#[derive(Debug)]
 pub struct InMemDataset<I> {
     items: Vec<I>,
 }
